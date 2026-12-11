@@ -64,14 +64,11 @@ header .mark svg { width: 16px; height: 16px; }
 
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); }
 .editor-panel { flex: 1; min-height: 220px; display: flex; flex-direction: column; overflow: hidden; }
-#editor { flex: 1; min-height: 0; }
 .editor-panel:focus-within { border-color: var(--accent); }
-.statusbar { display: flex; gap: 16px; padding: 8px 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-#sync.saving { color: var(--accent); } #sync.saved { color: var(--ok); } #sync.error { color: var(--danger); }
-
-.cm-editor { height: 100%; background: transparent; color: var(--text); font-size: 15px; }
+#editor { flex: 1; min-height: 0; position: relative; }
+.cm-editor { position: absolute; inset: 0; background: transparent; color: var(--text); font-size: 14px; }
 .cm-editor.cm-focused { outline: none; }
-.cm-scroller { font-family: ui-monospace, "SF Mono", "JetBrains Mono", Consolas, monospace; line-height: 1.65; }
+.cm-scroller { overflow: auto; font-family: ui-monospace, "SF Mono", "JetBrains Mono", Consolas, monospace; line-height: 1.6; }
 .cm-content { padding: 8px 0; caret-color: var(--accent); }
 .cm-line { padding: 0 12px; }
 .cm-cursor { border-left-width: 2px; border-left-color: var(--accent); }
@@ -79,11 +76,13 @@ header .mark svg { width: 16px; height: 16px; }
 .cm-activeLine { background: color-mix(in srgb, var(--surface-2) 70%, transparent); }
 .cm-activeLineGutter { background: var(--border); color: var(--text); }
 .cm-selectionBackground, .cm-focused .cm-selectionBackground { background: var(--sel) !important; }
-.cm-selectionMatch, .cm-searchMatch { background: var(--sel); }
+.cm-searchMatch { background: var(--sel); }
 .cm-matchingBracket { background: var(--sel); outline: 1px solid var(--accent); }
 .cm-panels { background: var(--surface-2); color: var(--text); border-color: var(--border); }
 .cm-panels input, .cm-panels button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 2px 6px; }
 .cm-placeholder { color: var(--muted); opacity: .7; }
+.statusbar { display: flex; gap: 16px; padding: 8px 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#sync.saving { color: var(--accent); } #sync.saved { color: var(--ok); } #sync.error { color: var(--danger); }
 
 .file { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
 .file-icon { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 8px; background: var(--surface-2); color: var(--muted); }
@@ -146,11 +145,11 @@ header .mark svg { width: 16px; height: 16px; }
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getAuth, signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 import { getDatabase, ref, set, onValue, remove } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { EditorState, Annotation } from "@codemirror/state";
-import { EditorView, keymap, placeholder, drawSelection, lineNumbers, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars } from "@codemirror/view";
-import { bracketMatching, indentOnInput } from "@codemirror/language";
+import { EditorState, Annotation, Compartment } from "@codemirror/state";
+import { EditorView, keymap, placeholder, drawSelection, lineNumbers, highlightActiveLine, highlightActiveLineGutter } from "@codemirror/view";
+import { bracketMatching } from "@codemirror/language";
 import { history, defaultKeymap, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { search, searchKeymap, highlightSelectionMatches } from "@codemirror/search";
+import { search, searchKeymap } from "@codemirror/search";
 
 const app = initializeApp({
   apiKey: "AIzaSyC6JayNN_rZcn8o9scI5gBEVKO6xXhQLV4",
@@ -164,8 +163,10 @@ const app = initializeApp({
 const auth = getAuth(app), db = getDatabase(app);
 const $ = id => document.getElementById(id);
 const MAX_BASE64 = 9 * 1024 * 1024;
+const SAVE_DELAY = 1500;
+const WRAP_LIMIT = 200000;
 
-let user = null, file = null, dirty = false, saveTimer, statusTimer, unsubs = [];
+let user = null, file = null, dirty = false, wrapOn = true, saveTimer, statusTimer, countTimer, unsubs = [];
 
 const setStatus = (text, cls = '') => {
   const el = $('sync'); el.textContent = text; el.className = cls;
@@ -175,32 +176,47 @@ const setStatus = (text, cls = '') => {
 const userPath = key => `users/${user.uid}/${key}`;
 
 const remote = Annotation.define();
+const wrap = new Compartment();
+
+const updateCount = () => {
+  const d = view.state.doc;
+  $('count').textContent = `${d.length.toLocaleString('ru')} симв. · ${d.lines.toLocaleString('ru')} стр.`;
+};
 
 const save = () => {
   if (!user) return;
   setStatus('Сохранение…', 'saving');
-  set(ref(db, userPath('text')), view.state.doc.toString())
-    .then(() => { dirty = false; setStatus('Сохранено', 'saved'); })
+  const text = view.state.doc.toString();
+  set(ref(db, userPath('text')), text)
+    .then(() => { if (view.state.doc.toString() === text) dirty = false; setStatus('Сохранено', 'saved'); })
     .catch(e => { console.error(e); setStatus('Ошибка сохранения', 'error'); });
+};
+
+const syncWrap = () => {
+  const want = view.state.doc.length < WRAP_LIMIT;
+  if (want === wrapOn) return;
+  wrapOn = want;
+  view.dispatch({ effects: wrap.reconfigure(want ? EditorView.lineWrapping : []) });
 };
 
 const view = new EditorView({
   parent: $('editor'),
   state: EditorState.create({
     extensions: [
-      lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(),
-      history(), drawSelection(), indentOnInput(), bracketMatching(),
-      highlightActiveLine(), highlightSelectionMatches(), search({ top: true }),
-      EditorView.lineWrapping,
+      lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(),
+      history(), drawSelection(), bracketMatching(), search({ top: true }),
+      wrap.of(EditorView.lineWrapping),
       placeholder('Введите текст…'),
       keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
       EditorView.updateListener.of(u => {
         if (!u.docChanged) return;
-        $('count').textContent = `${u.state.doc.length} симв. · ${u.state.doc.lines} стр.`;
+        clearTimeout(countTimer);
+        countTimer = setTimeout(() => { updateCount(); syncWrap(); }, 200);
         if (u.transactions.some(t => t.annotation(remote))) return;
         dirty = true;
+        setStatus('Изменено…');
         clearTimeout(saveTimer);
-        saveTimer = setTimeout(save, 500);
+        saveTimer = setTimeout(save, SAVE_DELAY);
       })
     ]
   })
@@ -208,7 +224,7 @@ const view = new EditorView({
 
 const setText = text => {
   const doc = view.state.doc;
-  if (text === doc.toString()) return;
+  if (text.length === doc.length && text === doc.toString()) return;
   const pos = Math.min(view.state.selection.main.head, text.length);
   view.dispatch({ changes: { from: 0, to: doc.length, insert: text }, selection: { anchor: pos }, annotations: remote.of(true) });
 };
@@ -254,10 +270,12 @@ $('copy').onclick = async () => {
 $('clear').onclick = () => {
   if (!view.state.doc.length || !confirm('Очистить весь текст?')) return;
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } });
-  clearTimeout(saveTimer); save(); view.focus();
+  dirty = true; clearTimeout(saveTimer); save(); view.focus();
 };
 $('login').onclick = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(console.error);
 $('logout').onclick = () => signOut(auth).catch(console.error);
+
+addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
 
 onAuthStateChanged(auth, u => {
   unsubs.forEach(fn => fn()); unsubs = [];
