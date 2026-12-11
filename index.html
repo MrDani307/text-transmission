@@ -10,7 +10,8 @@
   "@codemirror/state": "https://esm.sh/@codemirror/state@6",
   "@codemirror/view": "https://esm.sh/@codemirror/view@6?external=@codemirror/state",
   "@codemirror/language": "https://esm.sh/@codemirror/language@6?external=@codemirror/state,@codemirror/view",
-  "@codemirror/commands": "https://esm.sh/@codemirror/commands@6?external=@codemirror/state,@codemirror/view,@codemirror/language"
+  "@codemirror/commands": "https://esm.sh/@codemirror/commands@6?external=@codemirror/state,@codemirror/view,@codemirror/language",
+  "@codemirror/search": "https://esm.sh/@codemirror/search@6?external=@codemirror/state,@codemirror/view"
 } }
 </script>
 <style>
@@ -70,11 +71,18 @@ header .mark svg { width: 16px; height: 16px; }
 
 .cm-editor { height: 100%; background: transparent; color: var(--text); font-size: 15px; }
 .cm-editor.cm-focused { outline: none; }
-.cm-scroller { font-family: ui-monospace, "SF Mono", "JetBrains Mono", Consolas, monospace; line-height: 1.65; padding: 6px 0; }
+.cm-scroller { font-family: ui-monospace, "SF Mono", "JetBrains Mono", Consolas, monospace; line-height: 1.65; }
 .cm-content { padding: 8px 0; caret-color: var(--accent); }
-.cm-line { padding: 0 16px; }
+.cm-line { padding: 0 12px; }
 .cm-cursor { border-left-width: 2px; border-left-color: var(--accent); }
+.cm-gutters { background: var(--surface-2); color: var(--muted); border-right: 1px solid var(--border); }
+.cm-activeLine { background: color-mix(in srgb, var(--surface-2) 70%, transparent); }
+.cm-activeLineGutter { background: var(--border); color: var(--text); }
 .cm-selectionBackground, .cm-focused .cm-selectionBackground { background: var(--sel) !important; }
+.cm-selectionMatch, .cm-searchMatch { background: var(--sel); }
+.cm-matchingBracket { background: var(--sel); outline: 1px solid var(--accent); }
+.cm-panels { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+.cm-panels input, .cm-panels button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 2px 6px; }
 .cm-placeholder { color: var(--muted); opacity: .7; }
 
 .file { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
@@ -139,8 +147,10 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebas
 import { getAuth, signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 import { getDatabase, ref, set, onValue, remove } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
 import { EditorState, Annotation } from "@codemirror/state";
-import { EditorView, keymap, placeholder, drawSelection } from "@codemirror/view";
+import { EditorView, keymap, placeholder, drawSelection, lineNumbers, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars } from "@codemirror/view";
+import { bracketMatching, indentOnInput } from "@codemirror/language";
 import { history, defaultKeymap, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { search, searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 
 const app = initializeApp({
   apiKey: "AIzaSyC6JayNN_rZcn8o9scI5gBEVKO6xXhQLV4",
@@ -164,7 +174,6 @@ const setStatus = (text, cls = '') => {
 };
 const userPath = key => `users/${user.uid}/${key}`;
 
-// ── Редактор ──
 const remote = Annotation.define();
 
 const save = () => {
@@ -179,9 +188,12 @@ const view = new EditorView({
   parent: $('editor'),
   state: EditorState.create({
     extensions: [
-      history(), drawSelection(), EditorView.lineWrapping,
+      lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(),
+      history(), drawSelection(), indentOnInput(), bracketMatching(),
+      highlightActiveLine(), highlightSelectionMatches(), search({ top: true }),
+      EditorView.lineWrapping,
       placeholder('Введите текст…'),
-      keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
       EditorView.updateListener.of(u => {
         if (!u.docChanged) return;
         $('count').textContent = `${u.state.doc.length} симв. · ${u.state.doc.lines} стр.`;
@@ -201,7 +213,6 @@ const setText = text => {
   view.dispatch({ changes: { from: 0, to: doc.length, insert: text }, selection: { anchor: pos }, annotations: remote.of(true) });
 };
 
-// ── Файл ──
 const formatSize = b => b < 1024 ? `${b} Б` : b < 1048576 ? `${(b / 1024).toFixed(1)} КБ` : `${(b / 1048576).toFixed(1)} МБ`;
 
 const showFile = data => {
@@ -229,12 +240,10 @@ $('upload').onclick = () => $('file-input').click();
 $('file-input').onchange = e => { const f = e.target.files[0]; if (f) upload(f); e.target.value = ''; };
 $('file-dl').onclick = () => {
   if (!file?.data) return;
-  const a = Object.assign(document.createElement('a'), { href: file.data, download: file.name });
-  a.click();
+  Object.assign(document.createElement('a'), { href: file.data, download: file.name }).click();
 };
 $('file-rm').onclick = () => remove(ref(db, userPath('file'))).catch(e => { console.error(e); setStatus('Ошибка удаления', 'error'); });
 
-// ── Кнопки ──
 $('copy').onclick = async () => {
   const text = view.state.doc.toString();
   if (!text) return;
@@ -250,7 +259,6 @@ $('clear').onclick = () => {
 $('login').onclick = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(console.error);
 $('logout').onclick = () => signOut(auth).catch(console.error);
 
-// ── Авторизация и подписки ──
 onAuthStateChanged(auth, u => {
   unsubs.forEach(fn => fn()); unsubs = [];
   user = u;
@@ -265,4 +273,4 @@ onAuthStateChanged(auth, u => {
 });
 </script>
 </body>
-</html>
+  </html>
