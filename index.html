@@ -30,7 +30,7 @@
   }
 }
 * { box-sizing: border-box; margin: 0; }
-html, body { height: 100%; }
+html, body { height: 100%; overscroll-behavior: none; }
 body { font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
 .hidden { display: none !important; }
 button { font: inherit; color: inherit; cursor: pointer; }
@@ -66,21 +66,23 @@ header .mark svg { width: 16px; height: 16px; }
 .editor-panel { flex: 1; min-height: 220px; display: flex; flex-direction: column; overflow: hidden; }
 .editor-panel:focus-within { border-color: var(--accent); }
 #editor { flex: 1; min-height: 0; position: relative; }
-.cm-editor { position: absolute; inset: 0; background: transparent; color: var(--text); font-size: 14px; }
-.cm-editor.cm-focused { outline: none; }
-.cm-scroller { overflow: auto; font-family: ui-monospace, "SF Mono", "JetBrains Mono", Consolas, monospace; line-height: 1.6; }
-.cm-content { padding: 8px 0; caret-color: var(--accent); }
-.cm-line { padding: 0 12px; }
-.cm-cursor { border-left-width: 2px; border-left-color: var(--accent); }
-.cm-gutters { background: var(--surface-2); color: var(--muted); border-right: 1px solid var(--border); }
-.cm-activeLine { background: color-mix(in srgb, var(--surface-2) 70%, transparent); }
-.cm-activeLineGutter { background: var(--border); color: var(--text); }
-.cm-selectionBackground, .cm-focused .cm-selectionBackground { background: var(--sel) !important; }
-.cm-searchMatch { background: var(--sel); }
-.cm-matchingBracket { background: var(--sel); outline: 1px solid var(--accent); }
-.cm-panels { background: var(--surface-2); color: var(--text); border-color: var(--border); }
-.cm-panels input, .cm-panels button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 2px 6px; }
-.cm-placeholder { color: var(--muted); opacity: .7; }
+
+#editor .cm-editor { position: absolute; inset: 0; background: transparent; color: var(--text); font-size: 14px; }
+#editor .cm-editor.cm-focused { outline: none; }
+#editor .cm-scroller { overflow: auto; overscroll-behavior: contain; font-family: ui-monospace, "SF Mono", "JetBrains Mono", Consolas, monospace; line-height: 1.6; }
+#editor .cm-content { padding: 8px 0; caret-color: var(--accent); }
+#editor .cm-line { padding: 0 12px; }
+#editor .cm-cursor { border-left-width: 2px; border-left-color: var(--accent); }
+#editor .cm-gutters { background: var(--surface-2); color: var(--muted); border: 0; border-right: 1px solid var(--border); }
+#editor .cm-activeLine { background: color-mix(in srgb, var(--surface-2) 70%, transparent); }
+#editor .cm-activeLineGutter { background: var(--border); color: var(--text); }
+#editor .cm-selectionBackground, #editor .cm-focused .cm-selectionBackground { background: var(--sel) !important; }
+#editor .cm-searchMatch { background: var(--sel); outline: 1px solid var(--accent); }
+#editor .cm-matchingBracket { background: var(--sel); outline: 1px solid var(--accent); }
+#editor .cm-panels { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+#editor .cm-panels input, #editor .cm-panels button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 2px 6px; }
+#editor .cm-placeholder { color: var(--muted); opacity: .7; }
+
 .statusbar { display: flex; gap: 16px; padding: 8px 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 #sync.saving { color: var(--accent); } #sync.saved { color: var(--ok); } #sync.error { color: var(--danger); }
 
@@ -166,7 +168,7 @@ const MAX_BASE64 = 9 * 1024 * 1024;
 const SAVE_DELAY = 1500;
 const WRAP_LIMIT = 200000;
 
-let user = null, file = null, dirty = false, wrapOn = true, saveTimer, statusTimer, countTimer, unsubs = [];
+let user = null, file = null, dirty = false, writing = 0, wrapOn = true, saveTimer, statusTimer, countTimer, unsubs = [];
 
 const setStatus = (text, cls = '') => {
   const el = $('sync'); el.textContent = text; el.className = cls;
@@ -177,19 +179,24 @@ const userPath = key => `users/${user.uid}/${key}`;
 
 const remote = Annotation.define();
 const wrap = new Compartment();
+const darkMq = matchMedia('(prefers-color-scheme: dark)');
 
 const updateCount = () => {
   const d = view.state.doc;
   $('count').textContent = `${d.length.toLocaleString('ru')} симв. · ${d.lines.toLocaleString('ru')} стр.`;
 };
 
-const save = () => {
+const save = async () => {
   if (!user) return;
   setStatus('Сохранение…', 'saving');
   const text = view.state.doc.toString();
-  set(ref(db, userPath('text')), text)
-    .then(() => { if (view.state.doc.toString() === text) dirty = false; setStatus('Сохранено', 'saved'); })
-    .catch(e => { console.error(e); setStatus('Ошибка сохранения', 'error'); });
+  writing++;
+  try {
+    await (text ? set(ref(db, userPath('text')), text) : remove(ref(db, userPath('text'))));
+    if (view.state.doc.toString() === text) dirty = false;
+    setStatus('Сохранено', 'saved');
+  } catch (e) { console.error(e); setStatus('Ошибка сохранения', 'error'); }
+  finally { writing--; }
 };
 
 const syncWrap = () => {
@@ -203,6 +210,7 @@ const view = new EditorView({
   parent: $('editor'),
   state: EditorState.create({
     extensions: [
+      EditorView.darkTheme.of(darkMq.matches),
       lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(),
       history(), drawSelection(), bracketMatching(), search({ top: true }),
       wrap.of(EditorView.lineWrapping),
@@ -267,11 +275,17 @@ $('copy').onclick = async () => {
   $('copy').textContent = 'Скопировано';
   setTimeout(() => $('copy').textContent = 'Копировать всё', 1500);
 };
-$('clear').onclick = () => {
-  if (!view.state.doc.length || !confirm('Очистить весь текст?')) return;
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } });
-  dirty = true; clearTimeout(saveTimer); save(); view.focus();
+
+$('clear').onclick = async () => {
+  if (!view.state.doc.length) return;
+  if (!confirm('Очистить весь текст?')) return;
+  clearTimeout(saveTimer);
+  dirty = true;
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' }, selection: { anchor: 0 } });
+  await save();
+  view.focus();
 };
+
 $('login').onclick = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(console.error);
 $('logout').onclick = () => signOut(auth).catch(console.error);
 
@@ -285,7 +299,7 @@ onAuthStateChanged(auth, u => {
   if (!u) { setText(''); showFile(null); return; }
   $('user').textContent = u.email;
   unsubs.push(
-    onValue(ref(db, userPath('text')), s => { if (!dirty) setText(s.val() ?? ''); }),
+    onValue(ref(db, userPath('text')), s => { if (dirty || writing) return; setText(s.val() ?? ''); }),
     onValue(ref(db, userPath('file')), s => showFile(s.val()))
   );
 });
